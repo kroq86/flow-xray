@@ -18,7 +18,18 @@ Built-in checks are generic:
                      inputs (retry or loop signal; repeated calls with
                      different inputs are normal and not reported);
 - ``many_llm_calls`` a root whose subtree made more than ``max_llm_calls``
-                     model calls (when set).
+                     model calls (when set);
+- ``usage_mismatch`` the tokens the application reports for the traced work
+                     (``tokens_reported``) differ from the sum of its model
+                     calls' ``total_tokens`` -- usage dropped or counted twice
+                     on some path;
+- ``call_after_budget`` a model call started after the calls that had
+                     already finished used up ``token_budget``.
+
+The last two run only when the application declares what to compare with,
+e.g. ``annotate(tokens_reported=..., token_budget=...)`` inside a capture.
+They relate observations of one run to each other; they do not prove the
+accounting correct for runs that were not traced.
 
 Application-specific checks are passed as ``rules``: callables taking a
 ``TraceNode`` and returning a list of issue dicts.
@@ -51,6 +62,42 @@ def walk(node: TraceNode) -> Iterator[TraceNode]:
 def is_llm_node(node: TraceNode) -> bool:
     """A node that recorded a model call (model name or token usage)."""
     return bool(node.meta.get("model")) or node.meta.get("total_tokens") is not None
+
+
+def llm_calls(result: TraceResult | Iterable[TraceNode]) -> list[TraceNode]:
+    """Model-call nodes in start order (the nodes ``summarize`` counts)."""
+    return sorted((n for r in _roots(result) for n in walk(r) if is_llm_node(n)), key=lambda n: n.start_ms)
+
+
+def _tokens(node: TraceNode) -> int:
+    return int(node.meta.get("total_tokens") or 0)
+
+
+def usage_mismatch(result: TraceResult | Iterable[TraceNode], tokens_reported: int) -> list[dict[str, Any]]:
+    """``usage_mismatch`` if the reported tokens are not the traced model calls' sum."""
+    traced = sum(_tokens(n) for n in llm_calls(result))
+    if traced == tokens_reported:
+        return []
+    return [{"kind": "usage_mismatch", "traced_tokens": traced, "reported_tokens": tokens_reported,
+             "difference": traced - tokens_reported}]
+
+
+def calls_after_budget(result: TraceResult | Iterable[TraceNode], token_budget: int) -> list[dict[str, Any]]:
+    """``call_after_budget`` for each model call that started when the calls
+    finished before it had used ``token_budget`` or more. Only calls that
+    ended before the start count: that is what was known when the call was
+    made (concurrent calls are not counted against each other). A call that
+    starts below the budget and overshoots it is not reported -- that is a
+    missing output cap, not a call after the budget."""
+    calls = llm_calls(result)
+    issues = []
+    for i, call in enumerate(calls):
+        spent = sum(_tokens(c) for c in calls if c.start_ms + c.latency_ms <= call.start_ms)
+        if spent >= token_budget:
+            issues.append({"kind": "call_after_budget", "node": call.name, "node_id": call.node_id,
+                           "call": i + 1, "calls": len(calls), "spent_tokens": spent,
+                           "token_budget": token_budget})
+    return issues
 
 
 def _input_key(node: TraceNode) -> str:
@@ -105,6 +152,8 @@ def analyze(
     max_llm_calls: int | None = None,
     http_status: int | None = None,
     rules: Iterable[Rule] = (),
+    tokens_reported: int | None = None,
+    token_budget: int | None = None,
 ) -> list[dict[str, Any]]:
     roots = _roots(result)
     nodes = [n for r in roots for n in walk(r)]
@@ -149,6 +198,11 @@ def analyze(
             calls = sum(1 for n in walk(root) if is_llm_node(n))
             if calls > max_llm_calls:
                 issues.append({"kind": "many_llm_calls", "node": root.name, "calls": calls})
+
+    if tokens_reported is not None:
+        issues.extend(usage_mismatch(roots, tokens_reported))
+    if token_budget is not None:
+        issues.extend(calls_after_budget(roots, token_budget))
 
     for rule in rules:
         for node in nodes:

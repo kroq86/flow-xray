@@ -197,10 +197,12 @@ class TraceStore:
         try:
             trace_id = trace_id or f"{int(time.time() * 1000)}-{random.randrange(16**6):06x}"
             status = fields.get("status") if isinstance(fields.get("status"), int) else None
+            declared = {k: fields[k] for k in ("tokens_reported", "token_budget")
+                        if isinstance(fields.get(k), int) and not isinstance(fields.get(k), bool)}
             issues = analyze(result, slow_ms=self.slow_ms, slow_ms_by_kind=self.slow_ms_by_kind,
                              slow_all_nodes=self.slow_all_nodes,
                              max_llm_calls=self.max_llm_calls,
-                             http_status=status, rules=self.rules)
+                             http_status=status, rules=self.rules, **declared)
             now = datetime.now(timezone.utc)
             day = self.root / now.strftime("%Y-%m-%d")
             day.mkdir(parents=True, exist_ok=True)

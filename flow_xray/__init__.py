@@ -7,7 +7,7 @@ Also includes scalar Value autodiff core + inspection exports.
 """
 
 from flow_xray.trace import TraceNode, TraceResult, trace
-from flow_xray.analyze import analyze, summarize
+from flow_xray.analyze import analyze, calls_after_budget, llm_calls, summarize, usage_mismatch
 from flow_xray.store import TraceStore, annotate
 
 from flow_xray.debugger import GraphDebugger, TwoStepDebugger, iter_backward_steps
@@ -26,6 +26,9 @@ __all__ = [
     "annotate",
     "analyze",
     "summarize",
+    "usage_mismatch",
+    "calls_after_budget",
+    "llm_calls",
     # scalar autodiff
     "Value",
     "backward_from",

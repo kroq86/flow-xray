@@ -129,3 +129,72 @@ def test_rounding_cannot_hide_an_above_threshold_node():
     assert profile['elapsed_ms'] == 50
     assert profile['above_threshold'] is True
     assert profile['level'] == 'warning'
+
+
+def _call(name, start, ms, tokens):
+    return TraceNode(name, name, {}, start_ms=start, latency_ms=ms, meta={"model": "m", "total_tokens": tokens})
+
+
+def test_usage_mismatch_compares_reported_with_traced_calls():
+    from flow_xray import usage_mismatch
+    tree = TraceResult([TraceNode("r", "root", {}, children=[_call("a", 0, 10, 337), _call("b", 10, 10, 772)])])
+    assert usage_mismatch(tree, 1109) == []
+    assert analyze(tree, tokens_reported=1109) == []
+    issue, = usage_mismatch(tree, 353)
+    assert (issue["kind"], issue["traced_tokens"], issue["reported_tokens"], issue["difference"]) == \
+        ("usage_mismatch", 1109, 353, 756)
+
+
+def test_call_after_budget_only_for_calls_started_past_the_budget():
+    from flow_xray import calls_after_budget
+    # The B5 shape: 337 + 772 = 1109 < 1200, the third call may start (and
+    # overshoots to 1513); a fourth call after that is past the budget.
+    calls = [_call("c1", 0, 10, 337), _call("c2", 10, 10, 772), _call("c3", 20, 10, 404), _call("c4", 30, 10, 353)]
+    issues = calls_after_budget(TraceResult(calls), 1200)
+    assert [(i["call"], i["spent_tokens"]) for i in issues] == [(4, 1513)]
+    assert calls_after_budget(TraceResult(calls[:3]), 1200) == []
+    # A call starting exactly at the budget is past it.
+    assert [i["call"] for i in calls_after_budget(TraceResult(calls[:2] + [_call("x", 20, 1, 1)]), 1109)] == [3]
+
+
+def test_concurrent_calls_do_not_count_against_each_other():
+    from flow_xray import calls_after_budget
+    # b starts before a ends: a's 1500 tokens were not known when b started.
+    overlapping = [_call("a", 0, 100, 1500), _call("b", 5, 100, 900)]
+    assert calls_after_budget(TraceResult(overlapping), 1000) == []
+    sequential = [_call("a", 0, 100, 900), _call("b", 100, 100, 900), _call("c", 200, 10, 1)]
+    assert [i["call"] for i in calls_after_budget(TraceResult(sequential), 1000)] == [3]
+
+
+def test_nothing_declared_nothing_new():
+    tree = TraceResult([_call("a", 0, 10, 5)])
+    assert analyze(tree) == []
+
+
+def test_store_takes_declarations_from_the_capture(tmp_path):
+    from flow_xray import annotate, trace
+
+    @trace
+    def model_call(n):
+        trace.meta(model="m", total_tokens=n)
+        return n
+
+    store = TraceStore(tmp_path)
+    with store.capture("job", "split question"):
+        model_call(337)
+        model_call(772)
+        annotate(tokens_reported=353, token_budget=1000)
+        model_call(404)
+    row = store.entries(1)[0]
+    kinds = sorted(i["kind"] for i in row["issues"])
+    assert kinds == ["call_after_budget", "usage_mismatch"], row["issues"]
+    assert (row["tokens_reported"], row["token_budget"], row["tokens"]) == (353, 1000, 1513)
+
+
+def test_saved_trace_round_trips_for_offline_checks():
+    from flow_xray import calls_after_budget, usage_mismatch
+    tree = TraceResult([TraceNode("r", "root", {}, children=[_call("a", 0, 10, 337), _call("b", 10, 10, 772)],
+                                  kind="request", tags={"t": 1})])
+    back = TraceResult.from_json(tree.to_json())
+    assert back.to_json() == tree.to_json()
+    assert usage_mismatch(back, 1109) == [] and calls_after_budget(back, 1109) == []

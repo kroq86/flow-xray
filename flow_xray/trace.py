@@ -254,6 +254,29 @@ class TraceResult:
     def to_json(self, indent: int = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False)
 
+    @classmethod
+    def from_json(cls, text: str) -> "TraceResult":
+        """A saved trace (``to_json`` / a store segment) back as nodes, for
+        offline checks such as ``analyze(..., tokens_reported=...)``.
+        Inputs and outputs are their saved JSON reprs decoded back where they
+        parse (a value cut at ``max_value_chars`` stays the saved string), not
+        the original objects; timing, meta, kind and tags are preserved."""
+        def value(saved: Any) -> Any:
+            if not isinstance(saved, str):
+                return saved
+            try:
+                return json.loads(saved)
+            except ValueError:
+                return saved
+
+        def node(d: dict[str, Any]) -> TraceNode:
+            return TraceNode(name=d["name"], node_id=d.get("id", ""),
+                             inputs={k: value(v) for k, v in (d.get("inputs") or {}).items()},
+                             output=value(d.get("output")), error=d.get("error"), start_ms=d.get("start_ms", 0.0),
+                             latency_ms=d.get("latency_ms", 0.0), children=[node(c) for c in d.get("children", [])],
+                             meta=d.get("meta") or {}, kind=d.get("kind"), tags=d.get("tags") or {})
+        return cls([node(r) for r in json.loads(text).get("nodes", [])])
+
     def to_html(self, path: str, *, title: str = "flow-xray trace", static_index: Any | None = None,
                 slow_ms: float = 50.0, slow_ms_by_kind: Mapping[str, float] | None = None) -> None:
         from flow_xray.export_html import trace_to_standalone_html

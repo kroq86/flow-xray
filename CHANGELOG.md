@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 (2026-10-18)
+
+- Token accounting checks, run when a capture declares what to compare with
+  (`annotate(tokens_reported=..., token_budget=...)`, or the same keyword
+  arguments to `analyze`): `usage_mismatch` (reported tokens != the traced
+  model calls' sum) and `call_after_budget` (a model call started after the
+  calls finished before it had used the budget; concurrent calls are not
+  counted against each other). Also as `usage_mismatch()`,
+  `calls_after_budget()` and `llm_calls()`. Found in an application: a
+  compound-question fallback that returned 353 of 1866 traced tokens and made
+  a model call at 1513 of a 1200-token budget; both checks report that trace
+  and pass on the fixed code and on control runs.
+- `TraceResult.from_json()` reads a saved trace back for offline checks.
+  Inputs/outputs are their saved reprs decoded where they parse.
+- Nothing changes for captures that declare neither field.
+
 ## 0.5.0 (2026-10-16)
 
 - Optional `slow_all_nodes=True` checks every node against `slow_ms`, including

@@ -343,6 +343,28 @@ flow-xray report traces --issues     # recent runs: duration, LLM calls, tokens,
 Built-in issue checks: errors (reported where raised), slow nodes, calls repeated with
 identical inputs, too many model calls; add your own with `TraceStore(rules=[...])`.
 
+### Token accounting checks
+
+Declare what the run reports and what it was allowed, and the trace is checked
+against its own model calls:
+
+```python
+with store.capture("http", "POST /chat"):
+    result = answer(question)
+    annotate(tokens_reported=result.usage["tokens"], token_budget=8000)
+```
+
+- `usage_mismatch`: the reported tokens differ from the sum of the traced model
+  calls' `total_tokens` (usage dropped or counted twice on some path);
+- `call_after_budget`: a model call started after the calls already finished
+  had used up `token_budget` (a call that starts below it and overshoots is not
+  reported: that needs an output cap, not this check).
+
+Saved traces can be checked offline:
+`analyze(TraceResult.from_json(path.read_text()), tokens_reported=..., token_budget=...)`,
+or `usage_mismatch(...)` / `calls_after_budget(...)` directly. Only what was
+traced is checked: a model call outside `@trace` is invisible to both.
+
 ### Redaction and share-safe traces
 
 Use decorator options when a trace may contain secrets or bulky payloads:
